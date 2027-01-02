@@ -1028,7 +1028,7 @@
             const stateUsers = (window.state && Array.isArray(window.state.users) && window.state.users.length)
                 ? window.state.users
                 : [];
-            const availableUsers = [...stateUsers, ...DEFAULT_USERS];
+            const availableUsers = stateUsers.length ? stateUsers : DEFAULT_USERS;
 
             const found = availableUsers.find(u =>
                 String(u.username || '').trim().toLowerCase() === username &&
@@ -1084,6 +1084,20 @@
         }
     </script>
 
+    <script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-app-compat.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-auth-compat.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/firebase@10.12.2/firebase-firestore-compat.js"></script>
+    <script>
+        // ===== ISI DENGAN KONFIGURASI FIREBASE ANDA (Project settings > Your apps > Web) =====
+        // Selama apiKey kosong, aplikasi berjalan dalam MODE LOKAL (data hanya di perangkat ini).
+        window.FIREBASE_CONFIG = {
+            apiKey: "AIzaSyAkc4uu6SiI4cimm35sSR39D_6e5VVoqW8",
+            authDomain: "logistik-gua.firebaseapp.com",
+            projectId: "logistik-gua",
+            appId: "1:165763691075:web:9a56b69d7ffed88b395af6"
+        };
+    </script>
+
     <!-- LOGIKA APLIKASI & INTEGRASI FIRESTORE -->
     <script>
 
@@ -1134,16 +1148,87 @@
             document.getElementById('sync-status-text').textContent = teks;
             document.getElementById('user-id-display').textContent = sub;
         };
-        async function initApp() {
-            db = window.claude ? await window.claude.use('db') : null;
-            finishLoading();
-            if (!db) return status(false, 'Tidak tersambung', 'Buka lewat link claude.ai');
+        function localDB() {
+            const KEY = 'logisatpam-data', subs = {};
+            let mem = {};
+            try { mem = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
+            const snap = col => ({ metadata: { fromCache: false }, docs: Object.entries(mem[col] || {}).map(([id, d]) => ({ id, data: () => d })) });
+            const commit = (col, next) => {
+                const all = { ...mem, [col]: next };
+                localStorage.setItem(KEY, JSON.stringify(all));
+                mem = all;
+                subs[col]?.(snap(col));
+            };
+            addEventListener('storage', e => {
+                if (e.key !== KEY) return;
+                mem = JSON.parse(e.newValue || '{}');
+                Object.keys(subs).forEach(c => subs[c](snap(c)));
+            });
+            return {
+                collection: col => ({ onSnapshot: cb => { subs[col] = cb; cb(snap(col)); } }),
+                doc: path => {
+                    const [col, id] = path.split('/');
+                    return {
+                        set: async d => commit(col, { ...mem[col], [id]: d }),
+                        update: async d => commit(col, { ...mem[col], [id]: { ...mem[col]?.[id], ...d } }),
+                        delete: async () => { const next = { ...mem[col] }; delete next[id]; commit(col, next); }
+                    };
+                }
+            };
+        }
+
+        function subscribeAll(label) {
             COLS.forEach(col => db.collection(col).onSnapshot(snap => {
                 window.state[col] = snap.docs.map(d => ({ ...d.data(), id: d.id }));
                 if (col === 'users' && !seeded && !snap.metadata?.fromCache) { seeded = true; if (!snap.docs.length) seedDefaultUsers(); }
-                status(true, 'Data tersinkron', 'Database online');
+                status(true, label[0], label[1]);
                 refreshActiveView();
-            }, () => { status(false, 'Gagal memuat data', 'Periksa koneksi'); showToast('Gagal memuat ' + col, 'error'); }));
+            }, () => { status(false, 'Gagal memuat data', 'Periksa koneksi / rules'); showToast('Gagal memuat ' + col, 'error'); }));
+        }
+
+        // Kunci tim: satu akun Firebase bersama, cukup diisi sekali per perangkat
+        function showTeamLogin() {
+            if (document.getElementById('team-gate')) return;
+            document.body.insertAdjacentHTML('beforeend', `
+                <div id="team-gate" style="position:fixed;inset:0;z-index:9999;background:#0f172a;display:flex;align-items:center;justify-content:center;padding:16px">
+                    <form style="background:#fff;border-radius:16px;padding:24px;width:100%;max-width:340px;display:grid;gap:10px">
+                        <b>Aktivasi Perangkat</b>
+                        <small>Masukkan email & password tim (dibuat di Firebase).</small>
+                        <input name="email" type="email" required placeholder="Email tim" style="border:1px solid #cbd5e1;border-radius:8px;padding:10px">
+                        <input name="pass" type="password" required placeholder="Password tim" style="border:1px solid #cbd5e1;border-radius:8px;padding:10px">
+                        <small id="team-err" style="color:#dc2626"></small>
+                        <button style="background:#2563eb;color:#fff;border-radius:8px;padding:10px;font-weight:600">Hubungkan</button>
+                    </form>
+                </div>`);
+            const form = document.querySelector('#team-gate form');
+            form.onsubmit = async e => {
+                e.preventDefault();
+                try { await auth.signInWithEmailAndPassword(form.email.value.trim(), form.pass.value); }
+                catch (err) { document.getElementById('team-err').textContent = 'Gagal: ' + (err.code || err.message); }
+            };
+        }
+
+        async function initApp() {
+            const cfg = window.FIREBASE_CONFIG;
+            if (!cfg.apiKey) {
+                db = localDB(); isLocalFallback = true;
+                finishLoading();
+                subscribeAll(['Mode lokal', 'Data di perangkat ini']);
+                return;
+            }
+            if (!window.firebase) { finishLoading(); return status(false, 'Tidak tersambung', 'Periksa internet'); }
+            firebase.initializeApp(cfg);
+            auth = firebase.auth();
+            const fs = firebase.firestore();
+            let started = false;
+            auth.onAuthStateChanged(user => {
+                finishLoading();
+                if (!user) return showTeamLogin();
+                document.getElementById('team-gate')?.remove();
+                if (started) return;
+                started = true; db = fs;
+                subscribeAll(['Data tersinkron', 'Database online']);
+            });
         }
 
         async function seedDefaultUsers() {
@@ -1254,7 +1339,7 @@
         };
 
         // Start App
-        initApp();
+        document.addEventListener('DOMContentLoaded', initApp);
     </script>
 
     <!-- SCRIPT UI, NAVIGASI, RENDER, BARCODE/QR & MODAL -->
@@ -1863,6 +1948,87 @@
             }, editId || null);
             closeModal();
             showToast(editId ? 'Distribusi diperbarui!' : 'Distribusi baru berhasil dibuat!', 'success');
+        }
+
+        // ---------------- PENGECEKAN & INSPEKSI ----------------
+        const escHtml = v => String(v ?? '').replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+        const aksiBaris = (col, id, modal) => `
+            <button onclick="${modal}('${id}')" class="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg" title="Edit"><i data-lucide="edit-2" class="w-4 h-4"></i></button>
+            <button onclick="confirmDelete('Hapus data ini?', () => window.deleteData('${col}', '${id}'))" class="p-1.5 text-red-600 hover:bg-red-50 rounded-lg" title="Hapus"><i data-lucide="trash-2" class="w-4 h-4"></i></button>`;
+
+        function renderPengecekan() {
+            const q = document.getElementById('filter-cek-search').value.toLowerCase();
+            const kd = document.getElementById('filter-cek-kondisi').value;
+            let data = [...window.state.pengecekan].sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || ''));
+            if (kd !== 'ALL') data = data.filter(x => x.kondisi === kd);
+            if (q) data = data.filter(x => `${x.alat} ${x.pos} ${x.pemeriksa}`.toLowerCase().includes(q));
+            const cls = { 'Baik': 'bg-emerald-100 text-emerald-700', 'Rusak Ringan': 'bg-amber-100 text-amber-700', 'Rusak Berat': 'bg-red-100 text-red-700', 'Perlu Servis': 'bg-orange-100 text-orange-700' };
+            document.getElementById('table-pengecekan-body').innerHTML = data.length ? data.map(c => `
+                <tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3 whitespace-nowrap">${escHtml(c.tanggal)}</td>
+                    <td class="px-4 py-3">${escHtml(c.pos)}</td>
+                    <td class="px-4 py-3 font-medium text-slate-900">${escHtml(c.alat)}</td>
+                    <td class="px-4 py-3"><span class="px-2.5 py-0.5 rounded-full text-xs font-semibold ${cls[c.kondisi] || 'bg-slate-100'}">${escHtml(c.kondisi)}</span></td>
+                    <td class="px-4 py-3">${escHtml(c.pemeriksa)}</td>
+                    <td class="px-4 py-3 text-xs text-slate-500">${escHtml(c.catatan || '-')}</td>
+                    <td class="px-4 py-3 text-right whitespace-nowrap">${aksiBaris('pengecekan', c.id, 'openModalPengecekan')}</td>
+                </tr>`).join('') : `<tr><td colspan="7" class="text-center py-8 text-slate-400">Belum ada data pengecekan</td></tr>`;
+            lucide.createIcons();
+        }
+
+        function openModalPengecekan(editId = null) {
+            const item = window.state.pengecekan.find(x => x.id === editId) || {};
+            const inp = 'w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white';
+            const list = (id, arr) => `<datalist id="${id}">${arr.map(x => `<option value="${escHtml(x.nama)}"></option>`).join('')}</datalist>`;
+            const field = (label, name, value, extra = '') => `<label class="block text-xs font-semibold text-slate-700">${label}<input name="${name}" value="${escHtml(value)}" required ${extra} class="${inp}"></label>`;
+            openModal(editId ? 'Edit Pengecekan' : 'Catat Pengecekan', `
+                <form onsubmit="submitPengecekan(event, '${editId || ''}')" class="space-y-3">
+                    ${field('Tanggal', 'tanggal', item.tanggal || new Date().toLocaleDateString('en-CA'), 'type="date"')}
+                    ${field('Pos / Lokasi', 'pos', item.pos, 'list="dl-cek-pos"')}${list('dl-cek-pos', window.state.pos)}
+                    ${field('Nama Alat / Sarana', 'alat', item.alat, 'list="dl-cek-alat"')}${list('dl-cek-alat', window.state.inventaris)}
+                    <label class="block text-xs font-semibold text-slate-700">Kondisi<select name="kondisi" class="${inp}">
+                        ${['Baik', 'Rusak Ringan', 'Rusak Berat', 'Perlu Servis'].map(k => `<option ${item.kondisi === k ? 'selected' : ''}>${k}</option>`).join('')}
+                    </select></label>
+                    ${field('Pemeriksa', 'pemeriksa', item.pemeriksa, 'list="dl-cek-pet"')}${list('dl-cek-pet', window.state.petugas)}
+                    <label class="block text-xs font-semibold text-slate-700">Tindak Lanjut / Catatan<textarea name="catatan" rows="2" class="${inp}">${escHtml(item.catatan)}</textarea></label>
+                    <button type="submit" class="w-full px-5 py-2 text-sm font-semibold text-white bg-amber-500 rounded-xl">Simpan</button>
+                </form>`);
+        }
+
+        async function submitPengecekan(e, editId) {
+            e.preventDefault();
+            await window.saveData('pengecekan', Object.fromEntries(new FormData(e.target)), editId || null);
+            closeModal();
+            showToast('Data pengecekan disimpan.', 'success');
+        }
+
+        // ---------------- PERMINTAAN KE VENDOR (PO) ----------------
+        const PO_STATUS = ['Diajukan', 'Disetujui', 'Dipesan', 'Sebagian Diterima', 'Selesai', 'Dibatalkan'];
+        function renderPO() {
+            const q = document.getElementById('filter-po-search').value.toLowerCase();
+            const st = document.getElementById('filter-po-status').value;
+            let data = [...window.state.po].sort((a, b) => (b.tanggal || '').localeCompare(a.tanggal || ''));
+            if (st !== 'ALL') data = data.filter(x => x.status === st);
+            if (q) data = data.filter(x => `${x.noPO} ${x.vendor} ${x.barang} ${x.pemohon}`.toLowerCase().includes(q));
+            document.getElementById('table-po-body').innerHTML = data.length ? data.map(p => `
+                <tr class="hover:bg-slate-50">
+                    <td class="px-4 py-3 whitespace-nowrap"><div class="font-mono text-xs font-bold">${escHtml(p.noPO)}</div><div class="text-[11px] text-slate-500">${escHtml(p.tanggal)}</div></td>
+                    <td class="px-4 py-3">${escHtml(p.vendor)}</td>
+                    <td class="px-4 py-3">${escHtml(p.barang)} <span class="text-xs text-slate-500">(${escHtml(p.jumlah)} ${escHtml(p.satuan)})</span></td>
+                    <td class="px-4 py-3 whitespace-nowrap">Rp ${Number(p.estimasiHarga || 0).toLocaleString('id-ID')}</td>
+                    <td class="px-4 py-3"><span class="text-xs font-semibold ${p.prioritas === 'Mendesak' ? 'text-red-600' : 'text-slate-600'}">${escHtml(p.prioritas)}</span></td>
+                    <td class="px-4 py-3"><button onclick="cyclePOStatus('${p.id}')" class="px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-100 text-blue-700">${escHtml(p.status)}</button></td>
+                    <td class="px-4 py-3">${escHtml(p.pemohon)}</td>
+                    <td class="px-4 py-3 text-right whitespace-nowrap">${aksiBaris('po', p.id, 'openModalPO')}</td>
+                </tr>`).join('') : `<tr><td colspan="8" class="text-center py-8 text-slate-400">Belum ada permintaan PO</td></tr>`;
+            lucide.createIcons();
+        }
+
+        async function cyclePOStatus(id) {
+            const p = window.state.po.find(x => x.id === id);
+            const next = PO_STATUS[(PO_STATUS.indexOf(p.status) + 1) % PO_STATUS.length];
+            await window.saveData('po', { status: next }, id);
+            showToast(`Status PO diubah menjadi "${next}"`, 'info');
         }
 
         function openModalPO(editId = null) {
@@ -2580,11 +2746,14 @@
                 headers.join(','),
                 ...data.map(row => headers.map(h => `"${String(row[h] ?? '').replace(/"/g, '""')}"`).join(','))
             ];
-            window.claude?.use('downloads').then(async d => {
-                if (!d) return showToast('Unduhan tidak tersedia di tampilan ini.', 'error');
-                try { await d.save({ filename: `LogiSatpam_${jenis}.csv`, data: csvRows.join('\n') }); }
-                catch (e) { showToast('Unduhan dibatalkan.', 'info'); }
-            });
+            const url = URL.createObjectURL(new Blob(['\ufeff' + csvRows.join('\n')], { type: 'text/csv;charset=utf-8' }));
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `LogiSatpam_${jenis}.csv`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
         }
 
         // ---------------- 7. PENGATURAN MASTER POS & PETUGAS ----------------
