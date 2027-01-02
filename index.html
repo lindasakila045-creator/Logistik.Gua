@@ -146,11 +146,7 @@
                 </button>
             </form>
 
-            <div class="mt-6 pt-4 border-t border-slate-100 bg-slate-50 rounded-2xl p-3.5 text-[11px] text-slate-600 space-y-1">
-                <p class="font-bold text-slate-800 mb-1">Akun Bawaan (Default):</p>
-                <div class="flex justify-between"><span>Admin (Akses Penuh):</span><span class="font-mono font-bold text-slate-900">admin / admin123</span></div>
-                <div class="flex justify-between"><span>Staff Logistik:</span><span class="font-mono font-bold text-slate-900">staff / staff123</span></div>
-            </div>
+            
         </div>
     </div>
 
@@ -1028,7 +1024,7 @@
             const stateUsers = (window.state && Array.isArray(window.state.users) && window.state.users.length)
                 ? window.state.users
                 : [];
-            const availableUsers = stateUsers.length ? stateUsers : DEFAULT_USERS;
+            const availableUsers = stateUsers.length ? stateUsers : (isLocalFallback ? DEFAULT_USERS : []);
 
             const found = availableUsers.find(u =>
                 String(u.username || '').trim().toLowerCase() === username &&
@@ -1037,7 +1033,7 @@
 
             if (!found) {
                 if (errEl) {
-                    errEl.textContent = 'Username atau password salah. Pastikan tidak ada spasi berlebih (Default: admin / admin123).';
+                    errEl.textContent = 'Username atau password salah. Pastikan tidak ada spasi berlebih.';
                     errEl.classList.remove('hidden');
                 }
                 return;
